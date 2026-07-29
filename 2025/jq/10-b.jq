@@ -4,6 +4,8 @@ exec jq -cn -R -f "$0" "$@"
 
 # "Not working!" | halt_error | # Solved with python in the meantime
 
+def max(stream): [stream] | max; def min(stream): [stream] | min;
+
 def GCD($a; $b): if $b == 0 then $a else GCD($b; $a % $b) end;
 def mul_inv($a; $b):
   if $b == 0 then
@@ -20,13 +22,11 @@ def mul_inv($a; $b):
   end
 ;
 
-def idMat($n):
-  [
-    range($n) as $i | [
+def idMat($n): [
+  range($n) as $i | [
     range($n) as $j | if $i == $j then 1 else 0 end
-    ]
   ]
-;
+];
 
 def addVar($A;$B): [$A,$B|type[0:1]] as $T |
   if $T == ["n", "n"] then
@@ -70,7 +70,7 @@ def mulVar($A;$B): [$A,$B|type[0:1]] as $T |
   end
 ;
 
-def multiplyMat($A;$B):
+def mulMat($A;$B):
   reduce range($A|length) as $i (
     [];
     reduce range($B[0]|length) as $j (
@@ -115,19 +115,17 @@ def getSAT:
         (.[$a][$b] = $n),
         (.[$a][$b] = -$n)
       ]
-    ) as [$add, $min] |
-    .A = multiplyMat(.A; $add) | .T = multiplyMat(.T; $add) |
-    .Tinv = multiplyMat($min; .Tinv)
+    ) as [$add, $min] | .A = mulMat(.A; $add) | .T = mulMat(.T; $add)
   ;
 
   def addLine($a;$b;$n):
-    (idMat(.N) | .[$b][$a] = $n ) as $add |
-    .A = multiplyMat($add; .A) | .S = multiplyMat($add; .S)
+    (idMat(.N) | .[$b][$a] = $n ) as $add
+    | .A = mulMat($add; .A) | .S = mulMat($add; .S)
   ;
 
   [.,.[0]|length] as [$N, $M] |
   {
-    A: ., Ap: ., $N, $M, S: idMat($N), T: idMat($M) #,Tinv: idMat($M)
+    A: ., Ap: ., $N, $M, S: idMat($N), T: idMat($M)
   } |
 
   ([$N,$M]|min) as $L |
@@ -139,9 +137,11 @@ def getSAT:
         | to_entries[$a:][] | .key as $i | .value
         | to_entries[$a:][] | .key as $j | .value | select(. != 0)
         | {$i, $j, v: .}
-      ] | min_by(.v != 1,(.v|abs),.j,.i)] as [{ $i,$j, $v}]
+      ] | min_by(.v != 1,(.v|abs),.j,.i)] as [{ $i, $j, $v }]
         | if $i then
-            if (.A[$a][$a]|abs) == 0 or ($v|abs) < (.A[$a][$a]|abs) then
+            if
+              (.A[$a][$a]|abs) == 0 or ($v|abs) < (.A[$a][$a]|abs)
+            then
               swapLine($a;$i) | swapColumn($a;$j)
             end
           end
@@ -184,7 +184,8 @@ def getSAT:
 
     if ($x|abs) != 0 then
       reduce (
-        [ .A[][$a] ] | to_entries[$a+1:][] | select(.key!=$a and .value != 0)
+        [ .A[][$a] ]
+        | to_entries[$a+1:][] | select(.key!=$a and .value != 0)
       ) as {key: $b, value: $n} (
         .;
 
@@ -202,7 +203,8 @@ def getSAT:
         end
       ) |
       reduce (
-        .A[$a] | to_entries[$a+1:][] | select(.key != $a and .value != 0)
+        .A[$a]
+        | to_entries[$a+1:][] | select(.key != $a and .value != 0)
       ) as {key: $b, value: $n} (
         .;
         if ($x|abs) != 1 then
@@ -225,7 +227,8 @@ def getSAT:
 
   ([
     range(.N) as $i |
-    .A[$i][$i] | select(. != 0 and . != null) | $i + 1
+    .A[$i][$i]
+    | select(. != 0 and . != null) | $i + 1
   ]| max) as $N |
 
   if [ range($N) as $i | .A[$i][$i] ] | unique | contains([0])
@@ -246,7 +249,7 @@ def solve($A;$C): ($C|length) as $N | ($A[0]|length) as $M
    | $A | getSAT
 
    | .Binv = ( .B | transpose | map(map(if . != 0 then 1 / . end )) )
-   | .Y = multiplyMat(multiplyMat(.Binv;.S);[$C]|transpose)[0:.N]
+   | .Y = mulMat(mulMat(.Binv;.S);[$C]|transpose)[0:.N]
    | ([.T,.Y|length]|first-last) as $L
    | .Y = .Y + [
       [[0,[1,"a"]]],
@@ -257,45 +260,96 @@ def solve($A;$C): ($C|length) as $N | ($A[0]|length) as $M
    | .X = mulVarMat(.T;.Y)
    | .sum = reduce .X[1:][][0] as $x (.X[0][0]; addVar(.; $x))
 
+   | debug({$L}) | select($L == 2)
+
    # TODO: Solve using inequalities instead
-   |   if $L == 0 then .sum
-     elif $L == 1 then
-       [
-          range(-50;50) as $a |
-          (.X[][][],.sum[]|arrays) |= (first * $a) |
-          (.X[][]  ,.sum ) |= add  |
-          select(all(.X[][]; . >= 0)) | debug(.X) | .sum
-       ] | min
-     elif $L == 2 then
+
+   |  if $L == 0 then .sum
+    elif $L == 1 then debug({sum}) |
+      reduce .X[][0] as [$x, [$a]] (
+        {min: -1e9, max: 1e9}; debug({$x,$a}) |
+          if $a < 0 then .max = min($x / -$a, .max)
+        elif $a > 0 then .min = max($x / -$a, .min) end
+      ) as {$min, $max} | debug({$min,$max}) |
+      if .sum[1][0] > 0 then .sum[0] + .sum[1][0] * ($min| ceil)
+                        else .sum[0] + .sum[1][0] * ($max|floor) end
+    elif $L == 2 then
+      reduce (
+        .X[][0]
+         | {x: .[0]} + (.[1:]|map({(.[1]):.[0]})|add)
+      ) as {$x, $a, $b} (
+        {
+          a: {min: 0, max: 1e3},
+          b: {min: 0, max: 1e3}
+        };
+        if $a < 0 and $b < 0 then
+          .a.max = min(($x+$b*.b.min) / -$a, .a.max) |
+          .b.max = min(($x+$a*.a.min) / -$b, .b.max)
+        elif $a > 0 and $b > 0 then
+          .a.min = max(($x+$b*.b.max) / -$a, .a.min) |
+          .b.min = max(($x+$a*.a.max) / -$b, .b.min)
+        elif $a > 0 and $b < 0 then
+          .a.min = max(($x+$b*.b.min) / -$a, .a.min) |
+          .b.max = min(($x+$a*.a.max) / -$b, .b.max)
+        elif $a < 0 and $b > 0 then
+          .a.max = min(($x+$b*.b.max) / -$a, .a.max) |
+          .b.min = max(($x+$a*.a.min) / -$b, .b.min)
+        end
+        | debug({$x,$a,$b})
+      ) as $s | debug({$s}) |
+      debug(
        [
           range(-50;50) as $a | range(-50;50) as $b |
           (.X[][][],.sum[]|arrays|select(last=="a")) |= (first * $a) |
           (.X[][][],.sum[]|arrays|select(last=="b")) |= (first * $b) |
           (.X[][]  ,.sum ) |= add |
-          select(all(.X[][]; . >= 0)) | debug(.X) | .sum
-       ]  | min
-     elif $L == 3 then
-       [
-          range(-50;50) as $a | debug({$a}) | range(-50;50) as $b | range(-50;50) as $c |
-          (.X[][][],.sum[]|arrays|select(last=="a")) |= (first * $a) |
-          (.X[][][],.sum[]|arrays|select(last=="b")) |= (first * $b) |
-          (.X[][][],.sum[]|arrays|select(last=="c")) |= (first * $b) |
-          (.X[][]  ,.sum ) |= add |
-          select(all(.X[][]; . >= 0)) | debug(.X) | .sum
-       ]  | min
-     else
-      "Too Many Vars!" | halt_error
-     end
+          select(all(.X[][]; . >= 0)) | debug(.X) | {sum,$a,$b}
+       ]  | min_by(.sum)
+      )
+    else
+      "Panic!" | halt_error
+    end
+
+   #|   if $L == 0 then .sum
+   #  elif $L == 1 then
+   #    [
+   #       range(-50;50) as $a |
+   #       (.X[][][],.sum[]|arrays) |= (first * $a) |
+   #       (.X[][]  ,.sum ) |= add  |
+   #       select(all(.X[][]; . >= 0)) | debug(.X) | .sum
+   #    ] | min
+   #  elif $L == 2 then
+   #    [
+   #       range(-50;50) as $a | range(-50;50) as $b |
+   #       (.X[][][],.sum[]|arrays|select(last=="a")) |= (first * $a) |
+   #       (.X[][][],.sum[]|arrays|select(last=="b")) |= (first * $b) |
+   #       (.X[][]  ,.sum ) |= add |
+   #       select(all(.X[][]; . >= 0)) | debug(.X) | .sum
+   #    ]  | min
+   #  elif $L == 3 then
+   #    [
+   #       range(-50;50) as $a | debug({$a}) | range(-50;50) as $b | range(-50;50) as $c |
+   #       (.X[][][],.sum[]|arrays|select(last=="a")) |= (first * $a) |
+   #       (.X[][][],.sum[]|arrays|select(last=="b")) |= (first * $b) |
+   #       (.X[][][],.sum[]|arrays|select(last=="c")) |= (first * $b) |
+   #       (.X[][]  ,.sum ) |= add |
+   #       select(all(.X[][]; . >= 0)) | debug(.X) | .sum
+   #    ]  | min
+   #  else
+   #   "Too Many Vars!" | halt_error
+   #  end
+;
+
+def input:
+  [ inputs / " " | map( [ scan("\\d+") | tonumber ]) ] |
+  $ARGS.named as { $s, $l } |
+  if   $s and $l then to_entries[$s:$s+$l]
+  elif $s        then to_entries[$s:]
+                 else to_entries           end
 ;
 
 [
-  inputs / " " | map(
-    [ scan("[.#]|\\d+") | tonumber? // if . == "." then 0 else 1 end ]
-  )
-] |
-
-[
-  to_entries[] | . as {$key} | debug({key}) | .value |
+  input[] | . as {$key} | debug({key}) | .value |
   {
     buttons: .[1:-1],
     joltages: .[-1]
