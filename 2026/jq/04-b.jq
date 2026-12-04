@@ -2,14 +2,10 @@
 # \
 exec jq -n -R -f "$0" "$@"
 
-def group_of($n): . as $in | [ range(0;length;$n) | $in[.:(.+$n)] ];
-
-[ inputs ] | add as $s | $s / "" |
-
-first (
-  range(1; length+1) as $i | group_of($i) | transpose |
-  if $i % 100 == 0 then debug($i) end |
-  map(unique | .[] |= if . == null or . == "?" then empty end ) |
-  select(all(.[]; length <= 1)) | $i
-  # Failsafe
-) // ( "\($s)" | halt_error )
+[inputs]|add | first(
+  range(length) as $i | first(
+  range(length) as $j
+    | .[$j:$j+1] + .[$j+$i:$j+$i+1]
+    | select( .[:1] != "?" and .[1:] != "?" and .[:1] != .[1:] )
+  ) | select(length < 2) | $i
+)
