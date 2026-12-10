@@ -96,14 +96,14 @@ _advent_complete()
   cur="${COMP_WORDS[COMP_CWORD]}"
   prev="${COMP_WORDS[COMP_CWORD-1]}"
 
-  NEXT_DAY=($(find ./20* -name '*.jq' | jq -rR '
-    [ inputs | [scan("\\d+")] ]
-    | first(
-        group_by(.[0])
-        | map(sort_by(.[1]) | reverse[0] )
-        | .[] | select(.[1] != "25")
-      )
-    | .[0], (.[1] | tonumber + 1)')
+  NEXT_DAY=($(find ./20* -name '*.jq' | jq -nrR '
+    [inputs|[scan("\\d+")]]|
+    first(
+      group_by(.[0])
+      |map(sort_by(.[1])|reverse[0])|.[]
+      |map(tonumber)
+      |select((.[0] >= 2025 and .[1] != 12) or (.[0] < 2025 and .[1] != 25))
+    ) | .[0], (.[1] + 1)')
   )
 
   if [[ "${prev}" == "advent-get-input" ]]; then
