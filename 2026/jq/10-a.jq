@@ -22,11 +22,11 @@ def dists($grid; $robot; $shltrs):
       end
     )
   ) | .d | pick(.[$shltrs[]]|numbers)
-; 
+;
 
-def short: 
-  { 
-    grid: ., 
+def short:
+  {
+    grid: .,
     robots: with_entries(select(.value == "@"))|keys,
     shltrs: with_entries(select(.value == "S"))|keys,
   } |
