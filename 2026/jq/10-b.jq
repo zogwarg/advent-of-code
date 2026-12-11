@@ -101,8 +101,8 @@ def a_star($start; $goal; $data): 1e12 as $inf |
   );
   def q_push($n; $fn): (
     if .open_set.h|has("\($n)")|not then
-      (   .open_set.v |  bsearch($fn)  ) as $idx |
-      ( $idx | if . < 0 then 1 - . end ) as $idx |
+      (   .open_set.v |   bsearch($fn)   ) as $idx |
+      ( $idx | if . < 0 then - 1 - . end ) as $idx |
       .open_set = (
         .open_set | {
           q: .q[:$idx] + [  $n ] + .q[$idx:],
