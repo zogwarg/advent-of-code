@@ -2,106 +2,85 @@
 # \
 exec jq -cn -R -f "$0" "$@"
 
-# "Not working!" | halt_error | # Solved with python in the meantime
+def max(s): [s]|max; def add(s): [s]|add;
+def min(s): [s]|min; def abs(s):   s|abs;
 
-def max(stream): [stream] | max; def min(stream): [stream] | min;
-
+# -------- GCD functions for 2 inputs or stream of inputs ---------- #
 def GCD($a; $b): if $b == 0 then $a else GCD($b; $a % $b) end;
-def mul_inv($a; $b):
-  if $b == 0 then
-    1
-  else
-    {$a, $b, x0: 0, x1: 1} | until (.a <= 1;
-      .q = (.a / .b | floor) |
-      .r = (.a % .b ) |
-      .a = .b | .b = .r |
-      .x = ( .x1 - .q * .x0 ) |
-      .x1 = .x0 | .x0 = .x
-    ) |
-    if .x1 < 0 then .x1 + $b else .x1 end
-  end
-;
+def GCD(s): [s]|unique| until(length==1; [GCD(.[0];.[1])]+.[2:])|.[0];
 
-def idMat($n): [
-  range($n) as $i | [
-    range($n) as $j | if $i == $j then 1 else 0 end
-  ]
-];
+# --- Finds the inverse of a (mod) b ----- #
+def mul_inv($a; $b): if $b == 0 then 1 else
+  {$a, $b, x0: 0, x1: 1} | until (.a <= 1;
+    .q = ( .a / .b   | floor ) |
+    .r = ( .a % .b )           |
+    .a =        .b   | .b = .r |
+    .x = ( .x1 - .q * .x0 )    |
+    .x1 = .x0        | .x0 = .x
+  )
+  | if .x1 < 0 then .x1 + $b else .x1 end
+end;
 
-def addVar($A;$B): [$A,$B|type[0:1]] as $T |
-  if $T == ["n", "n"] then
-    $A + $B
-  elif $T == ["n", "a"] then
-    addVar([$A];$B)
-  elif $T == ["a", "n"] then
-    addVar($A;[$B])
+# NUMBER TYPES
+# plain: x                         | where type of x is 'number'
+# var: [x, [ i, "var_i"], [...] ]  | where val = x + i * var_i + ...
+# num: plain|var                   | either plain or var
+
+# -------- Addition for (num x num) ---------- #
+def addVar($A;$B): [ $A,$B | type[0:1] ] as $T |
+    if $T == ["n", "n"] then $A + $B
+  elif $T == ["n", "a"] then addVar([$A];$B)
+  elif $T == ["a", "n"] then addVar($A;[$B])
   else
-    [
-      (
-        [
-          $A[], $B[] | numbers
-        ] | add
-      ),
-      (
-        [ $A[], $B[] | arrays ]
-        | group_by(last)[]
-        | [ ([ .[][0] ] | add), .[0][1] ]
+    [ #    Sum plain part    #
+      add($A[],$B[]|numbers),
+      ( # Group and sum vars #
+        [$A[],$B[]|arrays]|group_by(last)[]| [ add(.[][0]), .[0][1] ]
       )
     ]
   end
 ;
 
+# --- Multiplication for (plain x num) --- #
 def mulVar($A;$B): [$A,$B|type[0:1]] as $T |
-  if $T == ["n", "n"] then
-    $A * $B
-  elif $T == ["n", "a"] then
-    [
-      (
-        [
-          $B[] | numbers * $A
-        ] | add
-      ),
-      (
-        $B[] | arrays | .[0] *= $A
-      )
-    ]
+    if $T == ["n", "n"] then $A * $B
+  elif $T == ["n", "a"] then $B | ( .[0] , .[1:][][0] ) *= $A
   else
-    "mulVar(var;var) Not Implemented!"
+    "mulVar(\($T)): Not Implemented!"
   end
 ;
 
+# ---- Multiplication for matrices of numbers ------ #
 def mulMat($A;$B):
-  reduce range($A|length) as $i (
-    [];
-    reduce range($B[0]|length) as $j (
-      .;
-      .[$i][$j] = reduce range($A[0]|length) as $k (
-        0;
+  reduce range($A|length) as $i ([];
+    reduce range($B[0]|length) as $j (.;
+      .[$i][$j] = reduce range($A[0]|length) as $k (0;
         . + $A[$i][$k] * $B[$k][$j]
       )
     )
   )
 ;
-
 def mulVarMat($A;$B):
-  reduce range($A|length) as $i (
-    [];
-    reduce range($B[0]|length) as $j (
-      .;
-      .[$i][$j] = reduce range($A[0]|length) as $k (
-        0;
+  reduce range($A|length) as $i ([];
+    reduce range($B[0]|length) as $j (.;
+      .[$i][$j] = reduce range($A[0]|length) as $k (0;
         addVar(.; mulVar($A[$i][$k];$B[$k][$j]))
       )
     )
   )
 ;
 
-def getSAT:
+def getSAT: [.,.[0]|length] as [$N, $M] | # Dimensions of system #
+                                          #     N Equations      #
+  def ID($n): [                           #     M Unknowns       #
+      range($n) as $i |
+    [ range($n) as $j | if $i == $j then 1 else 0 end ]
+  ];
   def swapLine($a;$b):
     .A[$a] as $line | .A[$a] = .A[$b] | .A[$b] = $line |
     .S[$a] as $line | .S[$a] = .S[$b] | .S[$b] = $line
   ;
-  def swapColumn($a;$b):
+  def swapCol($a;$b):
     reduce range(.N) as $i (.;
       .A[$i][$a] as $X | .A[$i][$a] = .A[$i][$b] | .A[$i][$b] = $X
     ) |
@@ -109,260 +88,219 @@ def getSAT:
       .T[$i][$a] as $X | .T[$i][$a] = .T[$i][$b] | .T[$i][$b] = $X
     )
   ;
-  def addColumn($a;$b;$n):
-    (
-      idMat(.M) | [
-        (.[$a][$b] = $n),
-        (.[$a][$b] = -$n)
-      ]
-    ) as [$add, $min] | .A = mulMat(.A; $add) | .T = mulMat(.T; $add)
+  def addCol($a;$b;$n):
+    ( ID(.M) | .[$a][$b] = $n ) as $add
+    | .A = mulMat(.A; $add)
+    | .T = mulMat(.T; $add)
   ;
-
   def addLine($a;$b;$n):
-    (idMat(.N) | .[$b][$a] = $n ) as $add
-    | .A = mulMat($add; .A) | .S = mulMat($add; .S)
+    ( ID(.N) | .[$b][$a] = $n ) as $add
+    | .A = mulMat($add; .A)
+    | .S = mulMat($add; .S)
   ;
 
-  [.,.[0]|length] as [$N, $M] |
   {
-    A: ., Ap: ., $N, $M, S: idMat($N), T: idMat($M)
-  } |
+    A: ., $N, $M, # Input system
+    S: ID($N),    # Tracks Line   operations
+    T: ID($M)     # Tracks Column operations
+  }
 
-  ([$N,$M]|min) as $L |
+  | min($N,$M) as $L |
 
   reduce range($L) as $a (.;
-    if (.A[$a][$a]|abs) != 1 then
-      [[
-        .A
-        | to_entries[$a:][] | .key as $i | .value
-        | to_entries[$a:][] | .key as $j | .value | select(. != 0)
-        | {$i, $j, v: .}
-      ] | min_by(.v != 1,(.v|abs),.j,.i)] as [{ $i, $j, $v }]
-        | if $i then
-            if
-              (.A[$a][$a]|abs) == 0 or ($v|abs) < (.A[$a][$a]|abs)
-            then
-              swapLine($a;$i) | swapColumn($a;$j)
-            end
-          end
-    end |
 
-    .A[$a][$a] as $x |
+    # Find next best pivot #
+    abs(.A[$a][$a]) as $x  |
+    if $x != 1 then
+      [
+        [ .A
+          | to_entries[$a:][] | .key as $i | .value
+          | to_entries[$a:][] | .key as $j | .value | select(. != 0)
+          | { $i, $j,  v: .}
+        ] | min_by( .v != 1, abs(.v), .j, .i )
+      ] as [{ $i, $j, $v }] | # (i,j) for Next smallest non-zero val #
 
-    if ($x|abs) != 1 and $x != 0 then
-      [first(
-        .A
-        | to_entries[$a:][] | .key as $i | .value
-        | to_entries[$a:][] | .key as $j | .value
-        | select($i == $a or $j == $a)
-        | select([$i,$j] != [$a,$a])
-        | select(GCD($x;.)|abs==1)
-        |     {$i, $j,  v: .}
-      )] as [ {$i, $j, $v   } ] |
-
-      if $i then
-        (mul_inv($x|abs;$v|abs)) as $inv   |
-        ($inv*($x|abs)-1|./($v|abs)) as $m |
-
-        if $i == $a then
-          if $x < 0 then addColumn($a;$a;-1) end |
-          if $v < 0 then addColumn($j;$j;-1) end
-        else
-          if $x < 0 then addLine($a;$a;-1) end |
-          if $v < 0 then addLine($j;$j;-1) end
-        end |
-
-        if $i == $a then
-          addColumn($a;$a;$inv) | addColumn($j;$a;-$m)
-        else
-            addLine($a;$a;$inv) | addLine($i;$a;-$m)
-        end
+      if $i and ( $x == 0 or abs($v) < $x ) then
+        swapLine($a;$i) | swapCol($a;$j)
       end
-    end |
+    end
 
-    .A[$a][$a] as $x |
+    | .A[$a][$a] as $x
+    | if abs($x) != 1 and $x < 0 then addLine($a;$a;-1) end
+    | if abs($x) != 1 and $x < 0 then  addCol($a;$a;-1) end |
 
-    if ($x|abs) != 0 then
+    if $x != 0 then
+      # ------ For current column 'a', zero out all other lines --- #
       reduce (
-        [ .A[][$a] ]
-        | to_entries[$a+1:][] | select(.key!=$a and .value != 0)
-      ) as {key: $b, value: $n} (
-        .;
-
-        .A[$a][$a] as $x |
-
-        if ($x|abs) != 1 then
-          if $x < 0 then addLine($a;$a;-1) end |
-          if $n < 0 then addLine($b;$b;-1) end |
-          .A[$a][$a] as $x | .A[$b][$a] as $n |
-          GCD($x;$n) as $g |
-          ( $x / $g ) as $g1 | ($n / $g ) as $g2 |
+        [ .A[][$a] ] | to_entries[$a+1:][]
+                     | select( .key != $a and .value != 0 )
+      ) as {key: $b, value: $n} (.;
+        if abs($x) != 1 then
+          if $n < 0 then addLine($b;$b;-1) end     |
+          .A[$a][$a] as $x   | .A[$b][$a] as $n    |
+          GCD($x;$n) as $g   |   ($x/$g)  as $g1   | ($n/$g) as $g2 |
           addLine($b;$b;$g1) | addLine($a;$b;-$g2)
         else
           addLine($a; $b; -$x * $n)
         end
       ) |
+      # ----- For current line 'a', zero out all other columns ---- #
       reduce (
-        .A[$a]
-        | to_entries[$a+1:][] | select(.key != $a and .value != 0)
-      ) as {key: $b, value: $n} (
-        .;
+        .A[$a] | to_entries[$a+1:][]
+               | select( .key != $a and .value != 0 )
+      ) as {key: $b, value: $n} (.;
         if ($x|abs) != 1 then
-          if $x < 0 then addColumn($a;$a;-1) end |
-          if $n < 0 then addColumn($b;$b;-1) end |
-          .A[$a][$a] as $x | .A[$a][$b] as $n |
-          GCD($x;$n) as $g |
-          ( $x / $g ) as $g1 | ($n / $g ) as $g2 |
-          addColumn($b;$b;$g1) | addColumn($a;$b;-$g2)
+          if $n < 0 then addCol($b;$b;-1) end |
+          .A[$a][$a] as $x   | .A[$a][$b] as $n    |
+          GCD($x;$n) as $g   |   ($x/$g)  as $g1   | ($n/$g) as $g2 |
+          addCol($b;$b;$g1)  | addCol($a;$b;-$g2)
         else
-          addColumn($a; $b; -$x * $n)
+          addCol($a; $b; -$x * $n)
         end
       )
-    end |
-
-    .A[$a][$a] as $x |
-
-    if $x < 0 then addColumn($a;$a;-1) end
+    end
   ) |
 
-  ([
-    range(.N) as $i |
-    .A[$i][$i]
+  max( # Maximum number of independent equations
+      range(.N) as $i | .A[$i][$i]
     | select(. != 0 and . != null) | $i + 1
-  ]| max) as $N |
+  ) as $N |
 
-  if [ range($N) as $i | .A[$i][$i] ] | unique | contains([0])
-  then
-    "Bad Diagonal!" | halt_error
-  end | { A: .Ap, B: .A, S, T, $N }
-;
-
-# With: B = S A T; Y = Tinv X
-#
-# A      X =        C
-# B Tinv X =      S C
-#        Y = Binv S C
-#
-# X = T Binv S C
-
-def solve($A;$C): ($C|length) as $N | ($A[0]|length) as $M
-   | $A | getSAT
-
-   | .Binv = ( .B | transpose | map(map(if . != 0 then 1 / . end )) )
-   | .Y = mulMat(mulMat(.Binv;.S);[$C]|transpose)[0:.N]
-   | ([.T,.Y|length]|first-last) as $L
-   | .Y = .Y + [
-      [[0,[1,"a"]]],
-      [[0,[1,"b"]]],
-      [[0,[1,"c"]]]
-    ]
-   | .Y = .Y[0:.T|length]
-   | .X = mulVarMat(.T;.Y)
-   | .sum = reduce .X[1:][][0] as $x (.X[0][0]; addVar(.; $x))
-
-   | debug({$L}) | select($L == 2)
-
-   # TODO: Solve using inequalities instead
-
-   |  if $L == 0 then .sum
-    elif $L == 1 then debug({sum}) |
-      reduce .X[][0] as [$x, [$a]] (
-        {min: -1e9, max: 1e9}; debug({$x,$a}) |
-          if $a < 0 then .max = min($x / -$a, .max)
-        elif $a > 0 then .min = max($x / -$a, .min) end
-      ) as {$min, $max} | debug({$min,$max}) |
-      if .sum[1][0] > 0 then .sum[0] + .sum[1][0] * ($min| ceil)
-                        else .sum[0] + .sum[1][0] * ($max|floor) end
-    elif $L == 2 then
-      reduce (
-        .X[][0]
-         | {x: .[0]} + (.[1:]|map({(.[1]):.[0]})|add)
-      ) as {$x, $a, $b} (
-        {
-          a: {min: 0, max: 1e3},
-          b: {min: 0, max: 1e3}
-        };
-        if $a < 0 and $b < 0 then
-          .a.max = min(($x+$b*.b.min) / -$a, .a.max) |
-          .b.max = min(($x+$a*.a.min) / -$b, .b.max)
-        elif $a > 0 and $b > 0 then
-          .a.min = max(($x+$b*.b.max) / -$a, .a.min) |
-          .b.min = max(($x+$a*.a.max) / -$b, .b.min)
-        elif $a > 0 and $b < 0 then
-          .a.min = max(($x+$b*.b.min) / -$a, .a.min) |
-          .b.max = min(($x+$a*.a.max) / -$b, .b.max)
-        elif $a < 0 and $b > 0 then
-          .a.max = min(($x+$b*.b.max) / -$a, .a.max) |
-          .b.min = max(($x+$a*.a.min) / -$b, .b.min)
-        end
-        | debug({$x,$a,$b})
-      ) as $s | debug({$s}) |
-      debug(
-       [
-          range(-50;50) as $a | range(-50;50) as $b |
-          (.X[][][],.sum[]|arrays|select(last=="a")) |= (first * $a) |
-          (.X[][][],.sum[]|arrays|select(last=="b")) |= (first * $b) |
-          (.X[][]  ,.sum ) |= add |
-          select(all(.X[][]; . >= 0)) | debug(.X) | {sum,$a,$b}
-       ]  | min_by(.sum)
-      )
-    else
-      "Panic!" | halt_error
-    end
-
-   #|   if $L == 0 then .sum
-   #  elif $L == 1 then
-   #    [
-   #       range(-50;50) as $a |
-   #       (.X[][][],.sum[]|arrays) |= (first * $a) |
-   #       (.X[][]  ,.sum ) |= add  |
-   #       select(all(.X[][]; . >= 0)) | debug(.X) | .sum
-   #    ] | min
-   #  elif $L == 2 then
-   #    [
-   #       range(-50;50) as $a | range(-50;50) as $b |
-   #       (.X[][][],.sum[]|arrays|select(last=="a")) |= (first * $a) |
-   #       (.X[][][],.sum[]|arrays|select(last=="b")) |= (first * $b) |
-   #       (.X[][]  ,.sum ) |= add |
-   #       select(all(.X[][]; . >= 0)) | debug(.X) | .sum
-   #    ]  | min
-   #  elif $L == 3 then
-   #    [
-   #       range(-50;50) as $a | debug({$a}) | range(-50;50) as $b | range(-50;50) as $c |
-   #       (.X[][][],.sum[]|arrays|select(last=="a")) |= (first * $a) |
-   #       (.X[][][],.sum[]|arrays|select(last=="b")) |= (first * $b) |
-   #       (.X[][][],.sum[]|arrays|select(last=="c")) |= (first * $b) |
-   #       (.X[][]  ,.sum ) |= add |
-   #       select(all(.X[][]; . >= 0)) | debug(.X) | .sum
-   #    ]  | min
-   #  else
-   #   "Too Many Vars!" | halt_error
-   #  end
-;
-
-def input:
-  [ inputs / " " | map( [ scan("\\d+") | tonumber ]) ] |
-  $ARGS.named as { $s, $l } |
-  if   $s and $l then to_entries[$s:$s+$l]
-  elif $s        then to_entries[$s:]
-                 else to_entries           end
-;
-
-[
-  input[] | . as {$key} | debug({key}) | .value |
   {
-    buttons: .[1:-1],
-    joltages: .[-1]
+    Binv: [ .A | transpose[] | map(if . != 0 then 1 / . end ) ],
+    S, T, $N
   }
-  |
-  .mat = reduce (
-    range(.buttons|length)
-  ) as $j (
-    reduce (.buttons|to_entries[]) as {key: $i, value: $v} (
-      [];
-      .[$v[]][$i] = 1
-    );
-    .[][$j] += 0
-  )
-  | solve(.mat;.joltages)
-] | add
+;
+
+# With: B = S⋅A⋅T; Y = Tinv⋅X
+#
+# A   ⋅  X =        C
+# B⋅Tinv⋅X =      S⋅C
+#        Y = Binv⋅S⋅C
+#
+# X = T⋅Binv⋅S⋅C
+
+def solve($A;$C): $A | getSAT
+  # Only complete Y up to rank of independent equations #
+  | .Y = mulMat( mulMat(.Binv;.S); [$C]|transpose )[0:.N]
+  | (.T|length) - (.Y|length) as $L #  Degeneracy rank  #
+
+  #          Complete Y with remaining unknowns             #
+  | if $L > 3 then "\({$A,$L})" | halt_error end
+  | .Y = .Y + [ [[0,[1,"a"]]], [[0,[1,"b"]]], [[0,[1,"c"]]] ]
+  | .Y = .Y[0:.T|length]
+
+  #  Solve for X, and compute total number of button presses  #
+  | .X = mulVarMat(.T;.Y)
+  | .sum = reduce .X[1:][][0] as $x (.X[0][0]; addVar(.; $x)) |
+
+
+  #           We now have a list of inequalities              #
+  # X = [x, [a, "A"], [...] ] | where x + a * "A" + ... >= 0  #
+
+  def det3: . as [[$a,$b,$c],[$d,$e,$f],[$g,$h,$i]] |
+    $a * ($e * $i - $h * $f) -
+    $b * ($d * $i - $g * $f) +
+    $c * ($d * $h - $g * $e)
+  ;
+  def det2: . as [[$a,$b],[$c,$d]] |
+    $a * $d - $c * $b
+  ;
+  def det3($M): $M|det3; def det2($M): $M|det2;
+
+  #    From a take 1/n steps in every direction    #
+  def step($a;$n): (
+    [ $a * $n | ., .-1, .+1 | floor, ceil | . / $n ]
+    | unique[]
+  );
+
+  . as { $X, sum: [$sum, [$A], [$B], [$C]] } ?// { $X, $sum } |
+
+  [
+    GCD(.X[]?[0]?[1]?[0]? // 0), #     1/n step sizes for each var
+    GCD(.X[]?[0]?[2]?[0]? // 0), # so that each inequality increments
+    GCD(.X[]?[0]?[3]?[0]? // 0)  #      to next possible integer
+  ] as [ $da, $db, $dc ] |
+
+  [
+    if $L == 3 then
+      # -- For every set of 3 inequalities -- #
+      [ .X[] | [ .[0] | (-.[0]), .[1:][][0] ] ]
+      | combinations(3)
+      | select(.[0] > .[1] and .[1] > .[2])
+
+      # -------- Which aren't degenerate --------- #
+      | det3(map(.[1:])) as $det | select($det != 0)
+
+      | [ # Solve for the intersection of 3 inequality planes  #
+          map(.[0:1] + .[2:]),
+          map(.[1:2] + .[0:1] + .[3:4] ),
+          map(.[1:3] + .[0:1])             | det3 / $det
+        ] as [$a,$b,$c]
+
+      #  Verify around the intersection points  #
+      | step($a;$da) as $a | step($b;$db) as $b | step($c;$dc) as $c
+
+      # Only keep admissible points
+      | select(all($X[][0]; . as [$x, [$A], [$B], [$C]] |
+          $x + $A * $a + $B * $b + $C * $c >= 0 - 1e-12
+        ))
+      | $sum + $A * $a + $B * $b + $C * $c
+    elif $L == 2 then
+      # -- For every set of 2 inequalities -- #
+      [ .X[] | [ .[0] | (-.[0]), .[1:][][0] ] ]
+      | combinations(2)
+      | select(.[0] > .[1])
+
+      # -------- Which aren't degenerate --------- #
+      | det2(map(.[1:])) as $det | select($det != 0)
+
+      | [ # Solve for the intersection of 2 inequality lines #
+          map(.[0:1] + .[2:]),
+          map(.[1:2] + .[0:1]) | det2 / $det
+        ] as [$a,$b]
+
+      #  Verify around the intersection points  #
+      | step($a;$da) as $a | step($b;$db) as $b
+
+      # Only keep admissible points
+      | select(all($X[][0]; . as [$x, [$A], [$B]] |
+          $x + $A * $a + $B * $b >= 0 - 1e-12
+        ))
+      | $sum + $A * $a + $B * $b
+    elif $L == 1 then
+      # ---------- For each inequality ---------- #
+      .X[][0] | .[1][0] as $det | select($det != 0)
+
+      # Solve for boundary point #
+      | (( - .[0] ) / $det) as $a
+
+      #    Verify around   #
+      | step($a;$da) as $a
+
+      # Only keep admissible points
+      | select(all($X[][0]; . as [$x, [$A]] |
+          $x + $A * $a >= 0 - 1e-12
+        ))
+      | $sum + $A * $a
+    elif $L == 0 then
+      $sum
+    else "\({$L})" | halt_error end
+  ] | min # Get the minimum number of admissible presses #
+;
+
+[   inputs / " "
+  | debug | map( [ scan("\\d+") | tonumber ])
+  | solve(
+      # Buttons
+      reduce range(.[1:-1]|length) as $j (
+        reduce (.[1:-1]|to_entries[]) as {key: $i, value: $v} ([];
+          .[$v[]][$i] = 1
+        );
+        .[][$j] += 0
+      );
+      # Joltages
+      .[-1]
+    )
+  | if ( . - round | abs ) <= 1e-12 then round end
+] | debug | add
